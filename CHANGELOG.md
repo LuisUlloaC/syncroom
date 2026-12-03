@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1
+
+- Fixed: songs stopped after about a minute with "This video is unavailable" and were then skipped. YouTube cut playback for the hidden browser that plays the audio because it looked like an automated browser. It now presents itself like a regular browser, and if the player fails like that anyway, SyncRoom reloads the song where it should be instead of skipping it.
+- Fixed: on Windows, every room you opened counted as one failed sign-in on your Windows account (the browser checks whether your password is empty when it starts with a new profile). With several rooms in a short time this could lock the account for a few minutes.
+
 ## 0.10.0
 
 - YouTube search also finds **playlists**: up to three appear among the videos, with the number of videos on the thumbnail. Adding one adds the whole playlist (up to 15 videos, as when pasting its link).
