@@ -6,6 +6,7 @@ import type {VideoMeta} from '../src/core/types'
 import {BridgeServer} from '../src/host/bridge-server'
 import {locateBrowser} from '../src/host/engine/browser-locator'
 import {EngineProcess, buildEngineArgs} from '../src/host/engine/engine-process'
+import {ProfileSeeder} from '../src/host/engine/profile-seed'
 import {RoomSession} from '../src/host/session'
 import {DEFAULT_RELAYS} from '../src/protocol/defaults'
 
@@ -31,6 +32,9 @@ export interface TestPeer {
 
 const sleep = (ms: number): Promise<void> => new Promise(done => setTimeout(done, ms))
 
+/** Sin esto cada perfil nuevo cuenta como contraseña de Windows fallada (ver profile-seed.ts). */
+const seeder = new ProfileSeeder()
+
 export interface PeerOptions {
   code: string
   name: string
@@ -50,6 +54,7 @@ export async function startPeer(options: PeerOptions): Promise<TestPeer> {
   const browser = await locateBrowser()
   if (browser === undefined) throw new Error('e2e needs Edge, Chrome, Brave or Chromium installed')
   const profileDir = await mkdtemp(join(tmpdir(), 'syncroom-e2e-'))
+  await seeder.seed(profileDir)
   const bridge = await BridgeServer.start({pageDir: resolve('dist/engine')})
   const engine = options.handoff === true ? new EngineProcess(process.execPath) : new EngineProcess(browser)
   let playerCommands = 0

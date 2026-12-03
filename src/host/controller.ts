@@ -17,6 +17,7 @@ import {isElevated} from './engine/elevation'
 import {EngineProcess, buildEngineArgs, describeExit, profileHolders} from './engine/engine-process'
 import {cleanupLeftovers, describeHolders, isAlive, listProcesses} from './engine/orphans'
 import {engineProfileName, profileToken} from './engine/profile'
+import {ProfileSeeder} from './engine/profile-seed'
 import {planRestart} from './engine/restart-budget'
 import {PreviewSwitch} from './preview-switch'
 import {MAX_NAME, RoomSession} from './session'
@@ -58,6 +59,8 @@ export class RoomController implements vscode.Disposable {
   private readonly recent: string[] = []
 
   private readonly discovery: Discovery
+  /** Perfiles del motor que no cuentan como contraseña de Windows fallada (ver profile-seed.ts). */
+  private readonly seeder = new ProfileSeeder()
 
   /** La vista lateral principal está a la vista y su webview ya escucha. */
   private sidebarVisible = false
@@ -467,6 +470,7 @@ export class RoomController implements vscode.Disposable {
     if (previous !== undefined) void removeProfile(previous)
     // Si no se puede crear, que lo intente Chromium (crea la carpeta del perfil si falta).
     await mkdir(profileDir, {recursive: true}).catch((error: unknown) => this.log(`could not create the engine profile (${String(error)})`))
+    if (!(await this.seeder.seed(profileDir)) && process.platform === 'win32') this.log('engine profile not seeded: the browser may count a failed Windows sign-in')
     // Mientras se creaba la carpeta pudo salirse de la sala (y leave() ya borró este perfil).
     if (this.active !== room || room.engine.running) return
     const args = buildEngineArgs({url: room.bridge.pageUrl, profileDir, visible: room.visible})
