@@ -5,6 +5,7 @@ import {generatePeerId} from '../src/core/ids'
 import type {VideoMeta} from '../src/core/types'
 import {BridgeServer} from '../src/host/bridge-server'
 import {locateBrowser} from '../src/host/engine/browser-locator'
+import {disguiseEngine} from '../src/host/engine/disguise'
 import {EngineProcess, buildEngineArgs} from '../src/host/engine/engine-process'
 import {ProfileSeeder} from '../src/host/engine/profile-seed'
 import {RoomSession} from '../src/host/session'
@@ -48,6 +49,8 @@ export interface PeerOptions {
   claim?: boolean
   /** true = el navegador se lanza a través de un proceso que lo suelta y sale con 0 (traspaso). */
   handoff?: boolean
+  /** false = motor oculto sin disfraz (como antes del 2026-12-03). */
+  disguise?: boolean
 }
 
 export async function startPeer(options: PeerOptions): Promise<TestPeer> {
@@ -81,8 +84,15 @@ export async function startPeer(options: PeerOptions): Promise<TestPeer> {
     if (msg.t === 'ready') engine.markReady()
   })
   const visible = options.visible ?? process.env.SYNCROOM_E2E_VISIBLE === '1'
-  const args = [...buildEngineArgs({url: bridge.pageUrl, profileDir, visible}), ...(options.extraArgs ?? [])]
-  engine.start(options.handoff === true ? [resolve('e2e/handoff-launcher.mjs'), browser, ...args] : args, {profileDir})
+  // Como el controlador: el oculto va disfrazado. El lanzador del traspaso no pasa el canal CDP.
+  const disguise = !visible && options.handoff !== true && options.disguise !== false
+  const args = [...buildEngineArgs({url: bridge.pageUrl, profileDir, visible, disguise}), ...(options.extraArgs ?? [])]
+  engine.start(options.handoff === true ? [resolve('e2e/handoff-launcher.mjs'), browser, ...args] : args, {profileDir, debugPipe: disguise})
+  if (disguise) {
+    const cdp = engine.cdp
+    if (cdp === undefined) throw new Error('the engine has no debugging pipe')
+    await disguiseEngine(cdp, {blankUrl: bridge.blankUrl, pageUrl: bridge.pageUrl})
+  }
 
   return {
     session,

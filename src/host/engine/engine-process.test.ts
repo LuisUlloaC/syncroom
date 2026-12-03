@@ -20,6 +20,26 @@ describe('buildEngineArgs', () => {
     ])
   })
 
+  it('disguised, the hidden engine starts blank with a debugging pipe, and without the automation flag', () => {
+    expect(buildEngineArgs({...base, visible: false, disguise: true})).toEqual([
+      '--user-data-dir=C:\\data\\engine-profile',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--autoplay-policy=no-user-gesture-required',
+      '--auto-select-tab-capture-source-by-title=SyncRoom',
+      '--do-not-de-elevate',
+      '--headless=new',
+      '--window-size=480,400',
+      '--remote-debugging-pipe',
+      '--disable-blink-features=AutomationControlled',
+      'about:blank'
+    ])
+  })
+
+  it('the mini window is never disguised: it already looks like a regular browser', () => {
+    expect(buildEngineArgs({...base, visible: true, disguise: true})).toEqual(buildEngineArgs({...base, visible: true}))
+  })
+
   it('builds the mini window arguments', () => {
     expect(buildEngineArgs({...base, visible: true})).toEqual([
       '--user-data-dir=C:\\data\\engine-profile',
@@ -191,6 +211,26 @@ describe('EngineProcess', () => {
     engine.start(['-e', 'process.exit(0)'])
     await expect.poll(() => onExit.mock.calls.length, {timeout: 5000}).toBe(1)
     expect(engine.running).toBe(false)
+  })
+
+  it('with debugPipe, talks to the process over descriptors 3 and 4', async () => {
+    const engine = new EngineProcess(process.execPath)
+    // Un «navegador» que contesta cada orden con su mismo id.
+    const echo = `
+      const fs = require('node:fs'); const out = fs.createWriteStream(null, {fd: 4}); let buf = ''
+      fs.createReadStream(null, {fd: 3}).on('data', c => { buf += c; let i
+        while ((i = buf.indexOf('\\0')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); out.write(JSON.stringify({id: m.id, result: {echo: m.method}}) + '\\0') } })`
+    engine.start(['-e', echo], {debugPipe: true})
+    expect(engine.cdp).toBeDefined()
+    await expect(engine.cdp?.send('Browser.getVersion')).resolves.toEqual({echo: 'Browser.getVersion'})
+    await engine.stop()
+  })
+
+  it('without debugPipe there is no debugging channel', async () => {
+    const engine = new EngineProcess(process.execPath)
+    engine.start(IDLE)
+    expect(engine.cdp).toBeUndefined()
+    await engine.stop()
   })
 
   it('can be started again after stopping', async () => {

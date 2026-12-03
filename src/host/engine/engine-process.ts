@@ -1,6 +1,8 @@
 import {spawn, type ChildProcess} from 'node:child_process'
 import {basename} from 'node:path'
+import type {Readable, Writable} from 'node:stream'
 import treeKill from 'tree-kill'
+import {CdpPipe} from './cdp-pipe'
 import {findHolders, listProcesses, type ProcessInfo} from './orphans'
 
 export interface EngineArgsOptions {
@@ -8,7 +10,20 @@ export interface EngineArgsOptions {
   profileDir: string
   /** true = mini ventana; false = oculto. */
   visible: boolean
+  /**
+   * Solo en oculto: arranca en about:blank con un canal CDP para disfrazarlo de navegador normal
+   * antes de ir a la página (ver disguise.ts). Sin esto va directo a la página, como antes.
+   */
+  disguise?: boolean
 }
+
+/**
+ * Lo que el disfraz necesita en la línea de órdenes. El canal es un tubo (descriptores 3 y 4), no
+ * un puerto. Abrirlo enciende `navigator.webdriver`: se apaga con AutomationControlled. La pantalla
+ * de 800×600 del modo oculto se deja: medido el 2026-12-03, con el UA y las client hints en orden
+ * YouTube no corta aunque la pantalla siga siendo esa (4 de 4).
+ */
+const DISGUISE = ['--remote-debugging-pipe', '--disable-blink-features=AutomationControlled']
 
 /**
  * Chromium no empieza a reproducir en una ventana que nace tapada por otra o fuera de la vista:
@@ -41,9 +56,9 @@ export function buildEngineArgs(options: EngineArgsOptions): string[] {
   // oculto resta ~92 px de alto a la ventana (medido el 2026-10-09: 480×270 → página 492×178,
   // vídeo con franjas laterales y 174 px de alto). 480×400 → página 492×308: casi 16:9 y el vídeo
   // entero a 480 de ancho; la vista lateral recorta las franjas que queden (object-fit: cover).
-  return options.visible
-    ? [...common, `--app=${options.url}`, '--window-size=420,320', ...KEEP_PLAYING_WHEN_COVERED]
-    : [...common, '--headless=new', '--window-size=480,400', options.url]
+  if (options.visible) return [...common, `--app=${options.url}`, '--window-size=420,320', ...KEEP_PLAYING_WHEN_COVERED]
+  const hidden = [...common, '--headless=new', '--window-size=480,400']
+  return options.disguise === true ? [...hidden, ...DISGUISE, 'about:blank'] : [...hidden, options.url]
 }
 
 /** Cómo terminó el navegador: código, señal o el error al lanzarlo. */
@@ -99,6 +114,7 @@ export class EngineProcess {
   private readonly findHolders: (profileDir: string) => Promise<ProcessInfo[]>
   private readonly killPid: (pid: number) => void
   private profileDir: string | undefined
+  private pipe: CdpPipe | undefined
   /** La página del motor ya habló: a partir de aquí, que el proceso salga es que se cerró. */
   private ready = false
   /** El proceso lanzado salió con 0 dejando el navegador a otro proceso (que no es hijo nuestro). */
@@ -118,6 +134,11 @@ export class EngineProcess {
     return this.child !== undefined || this.handedOff
   }
 
+  /** El canal CDP del navegador en marcha, si se lanzó con `debugPipe`. */
+  get cdp(): CdpPipe | undefined {
+    return this.pipe
+  }
+
   /** Perfil del navegador en marcha (para buscar sus procesos tras un traspaso). */
   get profile(): string | undefined {
     return this.profileDir
@@ -129,15 +150,28 @@ export class EngineProcess {
    * (Edge lo hace si VS Code corre como administrador, y en el log de un usuario lo hacía también
    * sin serlo) y el proceso lanzado sale con 0 en milisegundos mientras el relanzado sigue con
    * nuestro perfil y nuestra página. Si la página nunca llega, ya lo detecta la sesión.
+   *
+   * `debugPipe`: abre los descriptores 3 y 4 para `--remote-debugging-pipe` (ver `cdp`).
    */
-  start(args: string[], opts: {profileDir?: string} = {}): void {
+  start(args: string[], opts: {profileDir?: string; debugPipe?: boolean} = {}): void {
     if (this.running) throw new Error('engine already running')
     this.profileDir = opts.profileDir
     this.ready = false
+    this.pipe?.close()
+    this.pipe = undefined
     // Sin `windowsHide`: en Windows esa opción crea la ventana del navegador oculta, y la mini
     // ventana ni se ve ni reproduce (e2e/player-window.e2e.test.ts). El modo oculto no abre ventana.
-    const child = spawn(this.command, args, {stdio: 'ignore'})
+    const child =
+      opts.debugPipe === true
+        ? spawn(this.command, args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']})
+        : spawn(this.command, args, {stdio: 'ignore'})
     this.child = child
+    if (opts.debugPipe === true) {
+      // Con stdio 'pipe', el 3 es de escritura (lo lee el navegador) y el 4 de lectura.
+      const toBrowser = child.stdio[3] as Writable | null | undefined
+      const fromBrowser = child.stdio[4] as Readable | null | undefined
+      if (toBrowser && fromBrowser) this.pipe = new CdpPipe(toBrowser, fromBrowser)
+    }
     const finished = (exit: EngineExit): void => {
       if (this.child !== child) return
       this.child = undefined

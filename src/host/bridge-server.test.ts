@@ -83,6 +83,15 @@ describe('BridgeServer http', () => {
     expect(String(res.headers['content-security-policy'])).toContain("frame-src https://www.youtube.com")
   })
 
+  it('serves an empty page on the same origin, for the engine to read its client hints', async () => {
+    expect(bridge.blankUrl).toBe(`http://localhost:${bridge.port}/blank?t=${token}`)
+    const res = await http(`/blank?t=${token}`)
+    expect(res.status).toBe(200)
+    expect(res.body).toBe('<!doctype html><title>SyncRoom</title>')
+    expect(res.headers['content-type']).toBe('text/html; charset=utf-8')
+    expect((await http('/blank')).status).toBe(403)
+  })
+
   it('serves the engine script', async () => {
     const res = await http(`/engine.js?t=${token}`)
     expect(res.status).toBe(200)

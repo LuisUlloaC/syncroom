@@ -27,6 +27,43 @@ describe('engine', () => {
     }
   })
 
+  // YouTube corta a los ~47 s (error 5) al navegador oculto con su huella de oculto (2026-12-03).
+  it('the hidden engine and its YouTube iframe look like a regular browser', async () => {
+    const peer = await startPeer({code: generateRoomCode(), name: 'Solo', direct: false})
+    try {
+      await waitFor('engine ready', () => peer.session.view().engineReady)
+      await peer.session.addLink('ignored: the helper resolves a fixed video')
+      await waitFor('video playing', () => peer.session.playerStatus()?.state === 'playing')
+      const cdp = peer.engine.cdp
+      if (cdp === undefined) throw new Error('no debugging pipe')
+      const {targetInfos} = await cdp.send<{targetInfos: {targetId: string; type: string; url: string}[]}>('Target.getTargets')
+      const page = targetInfos.find(target => target.type === 'page')
+      const youtube = targetInfos.find(target => target.type === 'iframe' && target.url.startsWith('https://www.youtube'))
+      expect(page?.url).toContain('http://localhost:')
+      expect(youtube).toBeDefined()
+      for (const target of [page, youtube]) {
+        const {sessionId} = await cdp.send<{sessionId: string}>('Target.attachToTarget', {targetId: target?.targetId, flatten: true})
+        const {result} = await cdp.send<{result: {value: {ua: string; webdriver: boolean; versions: number; arch: string}}}>(
+          'Runtime.evaluate',
+          {
+            expression: `navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'architecture']).then(h => ({ua: navigator.userAgent, webdriver: navigator.webdriver, versions: h.fullVersionList.length, arch: h.architecture}))`,
+            awaitPromise: true,
+            returnByValue: true
+          },
+          sessionId
+        )
+        expect(result.value.ua).not.toContain('Headless')
+        expect(result.value.webdriver).toBe(false)
+        // Con `--user-agent` estas quedaban vacías: la identidad no cuadraba.
+        expect(result.value.versions).toBeGreaterThan(0)
+        expect(result.value.arch).not.toBe('')
+        await cdp.send('Target.detachFromTarget', {sessionId})
+      }
+    } finally {
+      await peer.stop()
+    }
+  })
+
   // Los vídeos de demostración se incrustan desde cualquier origen; los de música, no desde una IP (error 150).
   it('plays an ordinary music video, not only the API demos', async () => {
     const music = {videoId: 'dQw4w9WgXcQ', title: 'Never Gonna Give You Up', author: 'Rick Astley'}

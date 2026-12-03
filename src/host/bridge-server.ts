@@ -57,6 +57,11 @@ export class BridgeServer implements EngineLink {
     return `${this.origin}/?t=${this.token}`
   }
 
+  /** Página vacía del mismo origen: el motor lee en ella sus client hints antes de disfrazarse. */
+  get blankUrl(): string {
+    return `${this.origin}/blank?t=${this.token}`
+  }
+
   send(msg: HostToEngine): void {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(msg))
   }
@@ -128,6 +133,10 @@ export class BridgeServer implements EngineLink {
       if (url.pathname === '/') {
         const html = await readFile(join(this.pageDir, 'index.html'), 'utf8')
         this.reply(res, 200, 'text/html; charset=utf-8', html.replaceAll('__TOKEN__', this.token))
+        return
+      }
+      if (url.pathname === '/blank') {
+        this.reply(res, 200, 'text/html; charset=utf-8', '<!doctype html><title>SyncRoom</title>')
         return
       }
       if (url.pathname === '/engine.js') {

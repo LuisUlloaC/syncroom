@@ -13,6 +13,7 @@ import {LOG_LINES, issueUrl, redactLine} from './bug-report'
 import {needsDemotion} from './discovery/demotion'
 import {Discovery} from './discovery/service'
 import {locateBrowser} from './engine/browser-locator'
+import {disguiseEngine} from './engine/disguise'
 import {isElevated} from './engine/elevation'
 import {EngineProcess, buildEngineArgs, describeExit, profileHolders} from './engine/engine-process'
 import {cleanupLeftovers, describeHolders, isAlive, listProcesses} from './engine/orphans'
@@ -45,6 +46,8 @@ interface ActiveRoom {
   restarting: boolean
   restarts: readonly number[]
   reportedFault: string | undefined
+  /** El disfraz del motor oculto falló en esta sala: se lanza como antes, directo a la página. */
+  plainEngine: boolean
 }
 
 /** Ciclo de vida de la sala dentro de VS Code: como mucho una sala por ventana. */
@@ -392,7 +395,8 @@ export class RoomController implements vscode.Disposable {
       expectedExit: false,
       restarting: false,
       restarts: [],
-      reportedFault: undefined
+      reportedFault: undefined,
+      plainEngine: false
     }
     this.active = room
     session.onChange(() => {
@@ -473,13 +477,46 @@ export class RoomController implements vscode.Disposable {
     if (!(await this.seeder.seed(profileDir)) && process.platform === 'win32') this.log('engine profile not seeded: the browser may count a failed Windows sign-in')
     // Mientras se creaba la carpeta pudo salirse de la sala (y leave() ya borró este perfil).
     if (this.active !== room || room.engine.running) return
-    const args = buildEngineArgs({url: room.bridge.pageUrl, profileDir, visible: room.visible})
+    const disguise = !room.visible && !room.plainEngine
+    const args = buildEngineArgs({url: room.bridge.pageUrl, profileDir, visible: room.visible, disguise})
     this.log(`launching engine (${room.visible ? 'window' : 'hidden'}): ${args.map(a => a.replace(/t=[0-9a-f]+/, 't=…')).join(' ')}`)
-    room.engine.start(args, {profileDir})
+    room.engine.start(args, {profileDir, debugPipe: disguise})
     room.session.expectEngine()
+    if (disguise) void this.disguise(room)
     // Motor nuevo = página nueva sin captura: se empieza de cero y la vista vuelve a la miniatura.
     this.previewSwitch.reset()
     this.previewEnd.fire()
+  }
+
+  /**
+   * Lleva el motor oculto (que arranca en about:blank) a su página con la huella de un navegador
+   * normal (ver disguise.ts). Si no se puede (sin canal, navegador que no responde o que se relanzó
+   * solo y dejó el canal atrás), se relanza sin disfraz para el resto de la sala: suena como antes
+   * en vez de no sonar.
+   */
+  private async disguise(room: ActiveRoom): Promise<void> {
+    const engine = room.engine
+    const cdp = engine.cdp
+    try {
+      if (cdp === undefined) throw new Error('no debugging pipe')
+      const userAgent = await disguiseEngine(cdp, {blankUrl: room.bridge.blankUrl, pageUrl: room.bridge.pageUrl})
+      this.log(`engine disguised as a regular browser: ${userAgent}`)
+    } catch (error) {
+      // Mientras tanto pudo salirse de la sala o relanzarse el motor: ese ya no es asunto nuestro.
+      if (this.active !== room || engine.cdp !== cdp || room.restarting) return
+      this.log(`could not disguise the engine (${error instanceof Error ? error.message : String(error)}); relaunching it without disguise`)
+      room.plainEngine = true
+      room.restarting = true
+      try {
+        room.expectedExit = true
+        await room.engine.stop()
+        room.expectedExit = false
+        if (this.active !== room) return
+        await this.launch(room)
+      } finally {
+        room.restarting = false
+      }
+    }
   }
 
   /** Tras un traspaso: quién se quedó con el perfil (para saber quién relanzó el navegador). */
