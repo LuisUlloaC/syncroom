@@ -243,6 +243,26 @@ describe('queue and playback', () => {
     expect(commands(sent)).toEqual([{type: 'load', videoId: 'bbbbbbbbbbb', startS: 0, playing: true}])
   })
 
+  it('reloads the video where it should be after a player error 5, and gives up after 3 retries', async () => {
+    const {link, session} = setup()
+    link.emit({t: 'ready'})
+    await session.addLink('x')
+    link.take()
+    vi.advanceTimersByTime(47_000)
+    link.emit({t: 'status', status: playing('aaaaaaaaaaa', 47)})
+    link.take()
+    for (let retry = 1; retry <= 3; retry++) {
+      link.emit({t: 'error', videoId: 'aaaaaaaaaaa', code: 5})
+      const [load] = commands(link.take())
+      expect(load).toMatchObject({type: 'load', videoId: 'aaaaaaaaaaa', playing: true})
+      expect(load?.type === 'load' ? load.startS : 0).toBeCloseTo(47, 0)
+      expect(session.view().tracks[0]?.unplayable).toBe(false)
+    }
+    link.emit({t: 'error', videoId: 'aaaaaaaaaaa', code: 5})
+    expect(commands(link.take())).toEqual([{type: 'stop'}])
+    expect(session.view().tracks[0]?.unplayable).toBe(true)
+  })
+
   it('marks an unplayable video for this user only', async () => {
     const {link, session} = setup()
     link.emit({t: 'ready'})

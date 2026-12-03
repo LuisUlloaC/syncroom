@@ -96,8 +96,15 @@ const DEFAULT_READY_TIMEOUT_MS = 20_000
 const MAX_CHAT_LINES = 200
 /** Quien aparece en este margen tras arrancar «ya estaba»: una sola línea, no una por persona. */
 const PRESENCE_GRACE_MS = 8000
-/** Códigos del IFrame API: parámetro inválido, error HTML5, no existe, incrustación prohibida (x2). */
-const UNPLAYABLE_CODES = new Set([2, 5, 100, 101, 150])
+/** Códigos del IFrame API: parámetro inválido, no existe, incrustación prohibida (x2). */
+const UNPLAYABLE_CODES = new Set([2, 100, 101, 150])
+/**
+ * Error 5 = fallo del reproductor HTML5: no dice nada del vídeo. YouTube lo daba a los ~47 s al
+ * navegador oculto (2026-12-03, ver engine/disguise.ts); antes descartaba la pista para siempre.
+ * Ahora se vuelve a cargar donde debería ir, y solo tras varios seguidos se da por perdida.
+ */
+const TRANSIENT_CODE = 5
+const MAX_TRANSIENT_RETRIES = 3
 
 const NOTHING_LOADED: PlayerStatus = {videoId: null, state: 'unstarted', timeS: 0, durationS: 0}
 
@@ -112,6 +119,8 @@ export class RoomSession {
   private readyTimer: ReturnType<typeof setTimeout> | undefined
   private unsubscribeDrop: (() => void) | undefined
   private readonly unplayable = new Set<string>()
+  /** Errores 5 ya reintentados por pista. */
+  private readonly transientRetries = new Map<string, number>()
   /** Estado del reproductor, ya con las órdenes enviadas anotadas encima. */
   private status: PlayerStatus | undefined
   /** Último estado tal como lo informó el reproductor, sin anotar. */
@@ -382,7 +391,17 @@ export class RoomSession {
       case 'error': {
         this.log(`player error ${msg.code} on ${msg.videoId ?? 'nothing'}`)
         const current = this.state.currentTrack()
-        if (current !== undefined && current.videoId === msg.videoId && UNPLAYABLE_CODES.has(msg.code)) {
+        if (current === undefined || current.videoId !== msg.videoId) break
+        const retries = this.transientRetries.get(current.id) ?? 0
+        if (msg.code === TRANSIENT_CODE && retries < MAX_TRANSIENT_RETRIES) {
+          this.transientRetries.set(current.id, retries + 1)
+          this.log(`reloading ${msg.videoId} where it should be (retry ${retries + 1}/${MAX_TRANSIENT_RETRIES})`)
+          // Como si no hubiera nada cargado: la reconciliación manda cargarlo en su posición.
+          this.status = NOTHING_LOADED
+          this.reconcileNow(TIGHT_TOLERANCE_S)
+          break
+        }
+        if (msg.code === TRANSIENT_CODE || UNPLAYABLE_CODES.has(msg.code)) {
           this.unplayable.add(current.id)
           this.reconcileNow(TIGHT_TOLERANCE_S)
           this.emit()
